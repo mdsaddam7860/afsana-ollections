@@ -1,0 +1,380 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  // Note: pg_trgm and pgcrypto extensions are created manually via
+  // prisma/manual-sql/001_search_and_indexes.sql (CREATE EXTENSION IF NOT
+  // EXISTS ...), not declared here — doing so requires enabling Prisma's
+  // unstable `postgresqlExtensions` preview feature, which isn't worth the
+  // instability for two extensions we only need created once per database.
+}
+
+// ============ ENUMS ============
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+}
+
+enum AddressType {
+  SHIPPING
+  BILLING
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum OrderStatus {
+  PENDING
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+  REFUNDED
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED_AMOUNT
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+}
+
+// ============ MODELS ============
+
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  passwordHash  String    @map("password_hash")
+  name          String?
+  phone         String?   @map("phone")
+  role          UserRole  @default(CUSTOMER)
+  emailVerified Boolean   @default(false) @map("email_verified")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+  deletedAt     DateTime? @map("deleted_at")
+
+  refreshTokens RefreshToken[]
+  addresses     Address[]
+  carts         Cart[]
+  orders        Order[]
+  reviews       Review[]
+  auditLogs     AuditLog[] @relation("PerformedBy")
+  discountRedemptions DiscountRedemption[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  tokenHash String    @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  ipAddress String?   @map("ip_address")
+  userAgent String?   @map("user_agent")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+  @@map("refresh_tokens")
+}
+
+model Address {
+  id            String      @id @default(uuid())
+  userId        String      @map("user_id")
+  type          AddressType
+  label         String?
+  fullName      String      @map("full_name") // recipient name — may differ from the account holder (e.g. gifts, office deliveries)
+  street        String
+  addressLine2  String?     @map("address_line_2") // apartment/suite/floor/landmark
+  city          String
+  state         String
+  postalCode    String      @map("postal_code")
+  country       String
+  phone         String      // required — couriers need a contact number to deliver
+  isDefault     Boolean     @default(false) @map("is_default")
+  createdAt     DateTime    @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("addresses")
+}
+
+model Category {
+  id        String     @id @default(uuid())
+  name      String
+  slug      String     @unique
+  description String?
+  imageUrl  String?    @map("image_url")
+  parentId  String?    @map("parent_id")
+  sortOrder Int        @default(0) @map("sort_order")
+  isActive  Boolean    @default(true) @map("is_active")
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id])
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([slug])
+  @@index([parentId])
+  @@map("categories")
+}
+
+model Product {
+  id          String        @id @default(uuid())
+  name        String
+  slug        String        @unique
+  description String?
+  basePrice   Decimal       @map("base_price") @db.Decimal(10, 2)
+  categoryId  String        @map("category_id")
+  status      ProductStatus @default(DRAFT)
+  images      Json          @default("[]")
+  tags        String[]      @default([])
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+  deletedAt   DateTime?     @map("deleted_at")
+
+  category Category         @relation(fields: [categoryId], references: [id])
+  variants ProductVariant[]
+  reviews  Review[]
+  media    Media[]
+
+  // search_vector (tsvector) is added via raw SQL migration (see migration.sql below)
+  // Prisma does not natively model tsvector; kept out of the schema and
+  // managed with a generated column + trigger in a manual migration.
+
+  @@index([categoryId])
+  @@index([status])
+  @@map("products")
+}
+
+model ProductVariant {
+  id           String   @id @default(uuid())
+  productId    String   @map("product_id")
+  sku          String   @unique
+  variantName  String   @map("variant_name")
+  attributes   Json     @default("{}") // {color, size, material}
+  priceAdjustment Decimal @map("price_adjustment") @db.Decimal(10, 2) @default(0)
+  stockQuantity Int      @default(0) @map("stock_quantity")
+  weightGrams  Int?     @map("weight_grams")
+  barcode      String?
+  isActive     Boolean  @default(true) @map("is_active")
+  version      Int      @default(0) // optimistic locking
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  product   Product     @relation(fields: [productId], references: [id])
+  cartItems CartItem[]
+  orderItems OrderItem[]
+  media     Media[]
+
+  @@index([productId])
+  @@index([sku])
+  @@map("product_variants")
+}
+
+model Cart {
+  id        String    @id @default(uuid())
+  userId    String?   @map("user_id")
+  sessionId String?   @map("session_id")
+  expiresAt DateTime? @map("expires_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  user  User?      @relation(fields: [userId], references: [id])
+  items CartItem[]
+
+  @@index([userId])
+  @@index([sessionId])
+  @@map("carts")
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  cartId    String   @map("cart_id")
+  variantId String   @map("variant_id")
+  quantity  Int
+  addedAt   DateTime @default(now()) @map("added_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  cart    Cart           @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id])
+
+  @@unique([cartId, variantId])
+  @@map("cart_items")
+}
+
+model Order {
+  id                    String      @id @default(uuid())
+  userId                String      @map("user_id")
+  status                OrderStatus @default(PENDING)
+  totalAmount           Int         @map("total_amount") // cents
+  subtotal              Int
+  taxAmount             Int         @map("tax_amount")
+  shippingAmount        Int         @map("shipping_amount")
+  discountAmount        Int         @default(0) @map("discount_amount")
+  currency              String      @default("usd")
+  shippingAddress       Json        @map("shipping_address")
+  billingAddress        Json        @map("billing_address")
+  stripePaymentIntentId String?     @map("stripe_payment_intent_id")
+  paidAt                DateTime?   @map("paid_at")
+  shippedAt             DateTime?   @map("shipped_at")
+  deliveredAt           DateTime?   @map("delivered_at")
+  cancelledAt           DateTime?   @map("cancelled_at")
+  returnStatus          ReturnStatus? @map("return_status")
+  returnReason          String?       @map("return_reason")
+  returnRequestedAt     DateTime?     @map("return_requested_at")
+  returnDecidedAt       DateTime?     @map("return_decided_at")
+  createdAt             DateTime    @default(now()) @map("created_at")
+  updatedAt             DateTime    @updatedAt @map("updated_at")
+
+  user  User        @relation(fields: [userId], references: [id])
+  items OrderItem[]
+  discountRedemption DiscountRedemption?
+
+  @@index([userId])
+  @@index([status])
+  @@index([stripePaymentIntentId])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          String   @id @default(uuid())
+  orderId     String   @map("order_id")
+  variantId   String   @map("variant_id")
+  productName String   @map("product_name")
+  variantName String   @map("variant_name")
+  sku         String
+  unitPrice   Int      @map("unit_price") // cents
+  quantity    Int
+  totalPrice  Int      @map("total_price") // cents
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  order   Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id])
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model DiscountCode {
+  id                     String       @id @default(uuid())
+  code                   String       @unique
+  type                   DiscountType
+  value                  Decimal      @db.Decimal(10, 2)
+  minOrderAmount         Int?         @map("min_order_amount")
+  maxDiscountAmount      Int?         @map("max_discount_amount")
+  usageLimitGlobal       Int?         @map("usage_limit_global")
+  usageLimitPerUser      Int?         @map("usage_limit_per_user")
+  usageCount             Int          @default(0) @map("usage_count")
+  validFrom              DateTime     @map("valid_from")
+  validUntil             DateTime     @map("valid_until")
+  applicableCategories   String[]     @default([]) @map("applicable_categories")
+  applicableProducts     String[]     @default([]) @map("applicable_products")
+  isActive               Boolean      @default(true) @map("is_active")
+  createdAt              DateTime     @default(now()) @map("created_at")
+
+  redemptions DiscountRedemption[]
+
+  @@index([code])
+  @@map("discount_codes")
+}
+
+model Review {
+  id                String   @id @default(uuid())
+  productId         String   @map("product_id")
+  userId            String   @map("user_id")
+  rating            Int
+  title             String?
+  body              String?
+  isVerifiedPurchase Boolean @default(false) @map("is_verified_purchase")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  product Product @relation(fields: [productId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+
+  @@unique([productId, userId])
+  @@index([productId])
+  @@map("reviews")
+}
+
+model AuditLog {
+  id          String      @id @default(uuid())
+  tableName   String      @map("table_name")
+  recordId    String      @map("record_id")
+  action      AuditAction
+  oldValues   Json?       @map("old_values")
+  newValues   Json?       @map("new_values")
+  performedBy String?     @map("performed_by")
+  ipAddress   String?     @map("ip_address")
+  createdAt   DateTime    @default(now()) @map("created_at")
+
+  performer User? @relation("PerformedBy", fields: [performedBy], references: [id])
+
+  @@index([tableName, recordId])
+  @@map("audit_logs")
+}
+
+model Media {
+  id        String   @id @default(uuid())
+  productId String?  @map("product_id")
+  variantId String?  @map("variant_id")
+  url       String
+  key       String
+  mimeType  String   @map("mime_type")
+  sizeBytes Int      @map("size_bytes")
+  sortOrder Int      @default(0) @map("sort_order")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  product Product?        @relation(fields: [productId], references: [id])
+  variant ProductVariant? @relation(fields: [variantId], references: [id])
+
+  @@index([productId])
+  @@index([variantId])
+  @@map("media")
+}
+
+model DiscountRedemption {
+  id             String   @id @default(uuid())
+  discountCodeId String   @map("discount_code_id")
+  userId         String   @map("user_id")
+  orderId        String   @unique @map("order_id")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  discountCode DiscountCode @relation(fields: [discountCodeId], references: [id])
+  user         User         @relation(fields: [userId], references: [id])
+  order        Order        @relation(fields: [orderId], references: [id])
+
+  @@index([discountCodeId, userId])
+  @@map("discount_redemptions")
+}
+
+model ProcessedStripeEvent {
+  id             String   @id @default(uuid())
+  stripeEventId  String   @unique @map("stripe_event_id")
+  eventType      String   @map("event_type")
+  processedAt    DateTime @default(now()) @map("processed_at")
+
+  @@map("processed_stripe_events")
+}

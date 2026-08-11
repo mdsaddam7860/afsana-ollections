@@ -1,0 +1,53 @@
+services:
+  api:
+    build: .
+    ports:
+      - "4000:4000"
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://hairco:hairco_pw@postgres:5432/hairco_db?schema=public
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Single Postgres instance for both dev and test. The init script in
+  # docker/postgres-init/ creates a second `hairco_test_db` database inside
+  # this same container on first boot, so integration tests get an isolated
+  # database without a second container to manage.
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: hairco
+      POSTGRES_PASSWORD: hairco_pw
+      POSTGRES_DB: hairco_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hairco"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Single Redis instance for both dev and test. Redis supports 16 numbered
+  # logical databases per instance (0-15) — dev uses db 0 (the default),
+  # tests use db 1 (see .env.test's REDIS_URL), so `flushdb` in tests only
+  # ever clears db 1 and never touches dev keys.
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pg_data:
