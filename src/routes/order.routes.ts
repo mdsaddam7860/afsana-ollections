@@ -46,20 +46,40 @@ orderRouter.get("/orders", requireAuth, async (req, res) => {
 /**
  * GET /admin/orders — same response envelope as GET /orders above
  * ({ success, data: { orders, total, page, pageSize } }), just without the
- * userId filter, plus an optional ?status= filter for the admin dashboard.
+ * userId filter, plus optional ?status= and ?paymentMethod= filters for the
+ * admin dashboard. paymentMethod is the operationally important one for
+ * COD: it's how an admin finds "which orders are COD and still awaiting
+ * cash collection" (query PROCESSING + COD — see codPendingCollection below
+ * for the shortcut) versus a paid card order sitting in the same PROCESSING
+ * status.
  */
 const adminOrderListQuerySchema = z
   .object({
     page: z.coerce.number().int().min(1).default(1),
     pageSize: z.coerce.number().int().min(1).max(100).default(20),
     status: z.enum(["PENDING", "PROCESSING", "SHIPPED", "DELIVERED", "CANCELLED", "RETURNED", "REFUNDED"]).optional(),
+    paymentMethod: z.enum(["CARD", "UPI", "COD"]).optional(),
+    // Shortcut for the exact question "which COD orders are still owed cash":
+    // true  -> COD orders where paidAt is still null (not yet collected)
+    // false -> COD orders where paidAt IS set (collected, e.g. DELIVERED)
+    codPendingCollection: z
+      .enum(["true", "false"])
+      .optional()
+      .transform((v) => (v === undefined ? undefined : v === "true")),
   })
   .strict();
 
 orderRouter.get("/admin/orders", requireAuth, requireRole("ADMIN"), async (req, res) => {
-  const { page, pageSize, status } = adminOrderListQuerySchema.parse(req.query);
+  const { page, pageSize, status, paymentMethod, codPendingCollection } = adminOrderListQuerySchema.parse(req.query);
 
-  const where = status ? { status } : {};
+  const where: any = {
+    ...(status ? { status } : {}),
+    ...(paymentMethod ? { paymentMethod } : {}),
+  };
+  if (codPendingCollection !== undefined) {
+    where.paymentMethod = "COD";
+    where.paidAt = codPendingCollection ? null : { not: null };
+  }
 
   const [orders, total] = await Promise.all([
     prisma.order.findMany({

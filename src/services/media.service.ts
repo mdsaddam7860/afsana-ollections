@@ -22,7 +22,7 @@ export function createSignedUploadParams(input: { productId?: string; variantId?
     timestamp,
     folder: FOLDER,
     allowed_formats: ALLOWED_FORMATS.join(","),
-    max_file_size: MAX_FILE_SIZE_MB * 1024 * 1024,
+    // max_file_size: MAX_FILE_SIZE_MB * 1024 * 1024,
   };
 
   const signature = cloudinary.utils.api_sign_request(
@@ -61,7 +61,10 @@ export async function confirmUpload(input: {
   if (!asset) {
     throw AppError.badRequest("Upload not found — it may not have completed or the publicId is invalid");
   }
-  if (!asset.folder?.startsWith(FOLDER)) {
+
+  // Check both 'asset_folder' (modern Cloudinary) and 'folder' (legacy)
+  const actualFolder = asset.asset_folder || asset.folder;
+  if (!actualFolder?.startsWith(FOLDER)) {
     throw AppError.forbidden("Asset was not uploaded to the expected folder");
   }
 
