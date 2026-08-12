@@ -42,6 +42,22 @@ export const requestPasswordResetSchema = z.object({ email: z.string().email() }
 
 export const resendVerificationSchema = z.object({ email: z.string().email() }).strict();
 
+// Required (not .optional()) here — unlike the general phoneSchema above,
+// these two endpoints ARE the phone number, so it can't be omitted.
+const requiredPhoneSchema = z
+  .string()
+  .trim()
+  .regex(/^\+?[0-9]{7,15}$/, "Phone number must be 7-15 digits, optionally prefixed with +");
+
+export const sendPhoneOtpSchema = z.object({ phone: requiredPhoneSchema }).strict();
+
+export const verifyPhoneOtpSchema = z
+  .object({
+    phone: requiredPhoneSchema,
+    otp: z.string().length(6),
+  })
+  .strict();
+
 export const resetPasswordSchema = z
   .object({
     token: z.string().min(10),

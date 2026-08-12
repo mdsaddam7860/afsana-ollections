@@ -46,6 +46,18 @@ enum ReturnStatus {
   REJECTED
 }
 
+enum PaymentMethod {
+  CARD // Stripe card payment
+  UPI  // Stripe UPI (India) — same PaymentIntent flow as CARD, Stripe's
+       // automatic_payment_methods surfaces UPI automatically for INR/India
+       // accounts. This value exists mainly for record-keeping/analytics
+       // (which method the customer picked at checkout), not a different
+       // code path from CARD.
+  COD  // Cash on delivery — no Stripe PaymentIntent at all. Order goes
+       // straight to PROCESSING (confirmed, no online payment to wait for);
+       // paidAt is set manually when the order is marked DELIVERED.
+}
+
 enum DiscountType {
   PERCENTAGE
   FIXED_AMOUNT
@@ -67,6 +79,7 @@ model User {
   phone         String?   @map("phone")
   role          UserRole  @default(CUSTOMER)
   emailVerified Boolean   @default(false) @map("email_verified")
+  phoneVerified Boolean   @default(false) @map("phone_verified")
   createdAt     DateTime  @default(now()) @map("created_at")
   updatedAt     DateTime  @updatedAt @map("updated_at")
   deletedAt     DateTime? @map("deleted_at")
@@ -234,6 +247,7 @@ model Order {
   shippingAmount        Int         @map("shipping_amount")
   discountAmount        Int         @default(0) @map("discount_amount")
   currency              String      @default("usd")
+  paymentMethod         PaymentMethod @default(CARD) @map("payment_method")
   shippingAddress       Json        @map("shipping_address")
   billingAddress        Json        @map("billing_address")
   stripePaymentIntentId String?     @map("stripe_payment_intent_id")

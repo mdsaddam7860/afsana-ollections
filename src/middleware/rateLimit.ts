@@ -64,3 +64,22 @@ export const otpResendRateLimiter = RATE_LIMITING_DISABLED
       },
     });
 
+/** Separate bucket from otpResendRateLimiter — SMS costs real money per send, so this stays isolated rather than sharing a counter with email-resend spam prevention. */
+export const phoneOtpRateLimiter = RATE_LIMITING_DISABLED
+  ? passthrough
+  : rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 5,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: (req) => req.ip ?? "unknown",
+      store: new RedisStore({
+        // @ts-expect-error see above
+        sendCommand: (...args: string[]) => redis.call(...args),
+        prefix: "rl:phone-otp:",
+      }),
+      message: {
+        success: false,
+        error: { code: "TOO_MANY_REQUESTS", message: "Too many requests, try again later", details: [] },
+      },
+    });

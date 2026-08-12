@@ -95,6 +95,24 @@ registry.registerPath({
 
 registry.registerPath({
   method: "post",
+  path: "/auth/phone/send-otp",
+  summary: "Send a 6-digit SMS OTP to verify the caller's phone number (10 min expiry). Requires login — verifies THIS account's number, not an anonymous one.",
+  security: [{ [bearerAuth.name]: [] }],
+  request: { body: { content: { "application/json": { schema: z.object({ phone: z.string() }) } } } },
+  responses: { 200: { description: "Code sent" }, ...errorResponses },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/auth/phone/verify-otp",
+  summary: "Verify the phone OTP — on success, saves the phone number and sets phoneVerified: true atomically",
+  security: [{ [bearerAuth.name]: [] }],
+  request: { body: { content: { "application/json": { schema: z.object({ phone: z.string(), otp: z.string().length(6) }) } } } },
+  responses: { 200: { description: "Phone verified" }, ...errorResponses },
+});
+
+registry.registerPath({
+  method: "post",
   path: "/auth/login",
   summary: "Log in and receive an access + refresh token",
   request: { body: { content: { "application/json": { schema: loginSchema } } } },
@@ -118,6 +136,14 @@ registry.registerPath({
   summary: "Revoke the current refresh token and blacklist the current access token",
   request: { body: { content: { "application/json": { schema: refreshSchema } } } },
   responses: { 200: { description: "Logged out", content: { "application/json": { schema: successEnvelope(z.object({ message: z.string() })) } } } },
+});
+
+registry.registerPath({
+  method: "post",
+  path: "/auth/forgot-password",
+  summary: "Request a password reset link (alias of /auth/password-reset/request). Always returns a generic success message to avoid leaking which emails are registered.",
+  request: { body: { content: { "application/json": { schema: z.object({ email: z.string().email() }) } } } },
+  responses: { 200: { description: "Generic success message", content: { "application/json": { schema: successEnvelope(z.object({ message: z.string() })) } } } },
 });
 
 // ---------- Products ----------
@@ -184,6 +210,7 @@ registry.registerPath({
             billingAddress: orderAddressSchema,
             discountCode: z.string().optional(),
             currency: z.string().length(3).optional(),
+            paymentMethod: z.enum(["CARD", "UPI", "COD"]).default("CARD"),
           }),
         },
       },

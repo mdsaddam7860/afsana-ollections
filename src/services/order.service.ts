@@ -19,12 +19,14 @@ export type CreateOrderInput = {
   billingAddress: OrderAddressInput;
   discountCode?: string;
   currency?: string;
+  paymentMethod?: "CARD" | "UPI" | "COD";
 };
 
 export type CreateOrderResult = {
   orderId: string;
   clientSecret: string | null;
   totalAmount: number; // cents
+  paymentMethod: "CARD" | "UPI" | "COD";
 };
 
 /**
@@ -36,16 +38,29 @@ export type CreateOrderResult = {
  *  e. Create order + order items
  *  f. Decrement variant stock
  *  g. Clear cart
- *  h. Create Stripe PaymentIntent
+ *  h. Create Stripe PaymentIntent — SKIPPED for COD (see paymentMethod below)
  *
  * Steps a-g run inside a single Prisma $transaction so a failure at any point
  * (e.g. insufficient stock discovered under lock) rolls back the whole operation.
  * The Stripe PaymentIntent is created AFTER the DB transaction commits, using the
  * now-durable order id as idempotency key — Stripe calls should never live inside
  * a DB transaction since they are slow, external, and not rollback-able.
+ *
+ * paymentMethod:
+ *  - CARD: standard Stripe card payment.
+ *  - UPI: also goes through Stripe — Stripe's automatic_payment_methods
+ *    (already enabled below) surfaces UPI automatically for INR/India-
+ *    configured Stripe accounts. This is the SAME code path as CARD; the
+ *    distinct enum value exists for record-keeping (which method the
+ *    customer picked), not because the server does anything different.
+ *  - COD: no Stripe call at all. Order goes straight to PROCESSING inside
+ *    the transaction (there's no online payment to wait for — "PENDING"
+ *    would be misleading since nothing is pending). paidAt stays null until
+ *    an admin marks the order DELIVERED, at which point cash was actually
+ *    collected — see the status-update route in order.routes.ts.
  */
 export async function createOrder(input: CreateOrderInput): Promise<CreateOrderResult> {
-  const { userId, shippingAddress, billingAddress, discountCode, currency = "usd" } = input;
+  const { userId, shippingAddress, billingAddress, discountCode, currency = "usd", paymentMethod = "CARD" } = input;
 
   // Server-side enforcement of email verification, checked before anything
   // else (stock reservation, cart lookup). The frontend already blocks
@@ -172,11 +187,15 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
 
         const totalCents = taxableAmount + taxCents + shippingCents;
 
-        // e. Create order + order items
+        // e. Create order + order items. COD orders skip the online-payment
+        // wait entirely — there's nothing to be "pending" on, so they go
+        // straight to PROCESSING. CARD/UPI orders stay PENDING until the
+        // Stripe PaymentIntent succeeds (see the webhook handler).
         const order = await tx.order.create({
           data: {
             userId,
-            status: "PENDING",
+            status: paymentMethod === "COD" ? "PROCESSING" : "PENDING",
+            paymentMethod,
             totalAmount: totalCents,
             subtotal: subtotalCents,
             taxAmount: taxCents,
@@ -210,7 +229,7 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
             tableName: "orders",
             recordId: order.id,
             action: "CREATE",
-            newValues: { totalAmount: totalCents, status: "PENDING" },
+            newValues: { totalAmount: totalCents, status: order.status, paymentMethod },
             performedBy: userId,
           },
         });
@@ -235,30 +254,34 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
 
   // h. Create Stripe PaymentIntent AFTER commit — idempotency key tied to order id
   // means retried requests (e.g. client timeout + retry) won't double-charge.
+  // COD orders skip this entirely: there's no Stripe payment to collect,
+  // cash is collected on delivery instead.
   let clientSecret: string | null = null;
-  try {
-    const intent = await stripe.paymentIntents.create(
-      {
-        amount: totalAmount,
-        currency,
-        metadata: { orderId },
-        automatic_payment_methods: { enabled: true },
-      },
-      { idempotencyKey: `order_${orderId}_intent` }
-    );
-    clientSecret = intent.client_secret;
+  if (paymentMethod !== "COD") {
+    try {
+      const intent = await stripe.paymentIntents.create(
+        {
+          amount: totalAmount,
+          currency,
+          metadata: { orderId },
+          automatic_payment_methods: { enabled: true },
+        },
+        { idempotencyKey: `order_${orderId}_intent` }
+      );
+      clientSecret = intent.client_secret;
 
-    await prisma.order.update({
-      where: { id: orderId },
-      data: { stripePaymentIntentId: intent.id },
-    });
-  } catch (err) {
-    logger.error({ err, orderId }, "Failed to create Stripe PaymentIntent for order");
-    // Order remains PENDING with no payment intent; a retry endpoint
-    // (POST /api/payments/create-intent) can be used to recover.
+      await prisma.order.update({
+        where: { id: orderId },
+        data: { stripePaymentIntentId: intent.id },
+      });
+    } catch (err) {
+      logger.error({ err, orderId }, "Failed to create Stripe PaymentIntent for order");
+      // Order remains PENDING with no payment intent; a retry endpoint
+      // (POST /api/payments/create-intent) can be used to recover.
+    }
   }
 
-  return { orderId, clientSecret, totalAmount };
+  return { orderId, clientSecret, totalAmount, paymentMethod };
 }
 
 /**
@@ -277,8 +300,19 @@ export async function createOrder(input: CreateOrderInput): Promise<CreateOrderR
 export async function cancelOrder(orderId: string, userId: string) {
   const order = await prisma.order.findFirst({ where: { id: orderId, userId }, include: { items: true } });
   if (!order) throw AppError.notFound("Order not found");
-  if (order.status !== "PENDING") {
-    throw AppError.badRequest("Only pending orders can be cancelled");
+
+  // COD orders start life at PROCESSING (not PENDING — see createOrder),
+  // since there's no online payment to wait on. "Cancellable" therefore
+  // means different things per payment method: CARD/UPI can only be
+  // cancelled before payment succeeds (still PENDING); COD can be cancelled
+  // any time before it ships (still PROCESSING, not yet SHIPPED/DELIVERED).
+  const cancellableStatus = order.paymentMethod === "COD" ? "PROCESSING" : "PENDING";
+  if (order.status !== cancellableStatus) {
+    throw AppError.badRequest(
+      order.paymentMethod === "COD"
+        ? "This order can no longer be cancelled — it has already shipped"
+        : "Only pending orders can be cancelled"
+    );
   }
 
   if (order.stripePaymentIntentId && order.paidAt) {
@@ -287,10 +321,11 @@ export async function cancelOrder(orderId: string, userId: string) {
 
   await prisma.$transaction(async (tx) => {
     // Conditional update acts as the concurrency guard: only succeeds if the
-    // order is still PENDING, preventing a duplicate/concurrent cancel call
-    // from re-applying the restock or discount reversal a second time.
+    // order is still in the expected cancellable state, preventing a
+    // duplicate/concurrent cancel call from re-applying the restock or
+    // discount reversal a second time.
     const { count } = await tx.order.updateMany({
-      where: { id: orderId, status: "PENDING" },
+      where: { id: orderId, status: cancellableStatus },
       data: { status: "CANCELLED", cancelledAt: new Date() },
     });
     if (count === 0) {

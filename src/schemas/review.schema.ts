@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const createReviewSchema = z
   .object({
-    rating: z.number().int().min(1).max(5),
+    rating: z.coerce.number().int().min(1).max(5),
     title: z.string().trim().max(150).optional(),
     body: z.string().trim().max(3000).optional(),
   })
@@ -10,7 +10,7 @@ export const createReviewSchema = z
 
 export const updateReviewSchema = z
   .object({
-    rating: z.number().int().min(1).max(5).optional(),
+    rating: z.coerce.number().int().min(1).max(5).optional(),
     title: z.string().trim().max(150).optional(),
     body: z.string().trim().max(3000).optional(),
   })

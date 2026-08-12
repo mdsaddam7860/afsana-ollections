@@ -20,9 +20,9 @@ const createProductVariantSchema = z
     sku: z.string().trim().min(1).max(100),
     variantName: z.string().trim().min(1).max(150),
     attributes: z.record(z.string()).default({}), // {color, size, material}
-    priceAdjustment: z.number().default(0),
-    stockQuantity: z.number().int().min(0).default(0),
-    weightGrams: z.number().int().positive().optional(),
+    priceAdjustment: z.coerce.number().default(0),
+    stockQuantity: z.coerce.number().int().min(0).default(0),
+    weightGrams: z.coerce.number().int().positive().optional(),
     barcode: z.string().max(100).optional(),
     isActive: z.boolean().default(true),
   })
@@ -33,7 +33,7 @@ const createProductSchema = z
     name: z.string().trim().min(1).max(255),
     slug: z.string().trim().min(1).max(255),
     description: z.string().trim().max(5000).optional(),
-    basePrice: z.number().positive(),
+    basePrice: z.coerce.number().positive(),
     categoryId: z.string().uuid(),
     status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]).default("DRAFT"),
     images: z.array(z.string().url()).default([]),
@@ -119,7 +119,7 @@ const updateProductSchema = z
   .object({
     name: z.string().trim().min(1).max(255),
     description: z.string().trim().max(5000),
-    basePrice: z.number().positive(),
+    basePrice: z.coerce.number().positive(),
     categoryId: z.string().uuid(),
     status: z.enum(["DRAFT", "ACTIVE", "ARCHIVED"]),
     images: z.array(z.string().url()),

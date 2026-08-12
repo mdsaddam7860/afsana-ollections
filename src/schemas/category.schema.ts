@@ -7,7 +7,7 @@ export const createCategorySchema = z
     description: z.string().trim().max(1000).optional(),
     imageUrl: z.string().url().optional(),
     parentId: z.string().uuid().optional(),
-    sortOrder: z.number().int().nonnegative().optional(),
+    sortOrder: z.coerce.number().int().nonnegative().optional(),
   })
   .strict();
 

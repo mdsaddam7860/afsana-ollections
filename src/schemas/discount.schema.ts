@@ -4,11 +4,16 @@ const discountBaseSchema = z
   .object({
     code: z.string().trim().min(3).max(50).toUpperCase(),
     type: z.enum(["PERCENTAGE", "FIXED_AMOUNT"]),
-    value: z.number().positive(),
-    minOrderAmount: z.number().int().nonnegative().optional(),
-    maxDiscountAmount: z.number().int().positive().optional(),
-    usageLimitGlobal: z.number().int().positive().optional(),
-    usageLimitPerUser: z.number().int().positive().optional(),
+    // z.coerce.number() — admin forms send numeric fields as strings (every
+    // HTML input does), so a strict z.number() rejects perfectly valid input
+    // like "20" with "Expected number, received string". Coercing here means
+    // "20", 20, and "20.5" all parse correctly; a genuinely invalid value
+    // like "abc" still fails validation as expected.
+    value: z.coerce.number().positive(),
+    minOrderAmount: z.coerce.number().int().nonnegative().optional(),
+    maxDiscountAmount: z.coerce.number().int().positive().optional(),
+    usageLimitGlobal: z.coerce.number().int().positive().optional(),
+    usageLimitPerUser: z.coerce.number().int().positive().optional(),
     validFrom: z.coerce.date(),
     validUntil: z.coerce.date(),
     applicableCategories: z.array(z.string().uuid()).default([]),
@@ -33,8 +38,9 @@ export const updateDiscountSchema = discountBaseSchema.partial().strict().refine
 export const validateDiscountSchema = z
   .object({
     code: z.string().trim().min(1),
-    cartSubtotalCents: z.number().int().nonnegative(),
+    cartSubtotalCents: z.coerce.number().int().nonnegative(),
     cartCategoryIds: z.array(z.string().uuid()).default([]),
     cartProductIds: z.array(z.string().uuid()).default([]),
   })
   .strict();
+

@@ -41,7 +41,7 @@ export const inventoryUpdateSchema = z
       .array(
         z.object({
           variantId: z.string().uuid(),
-          stockQuantity: z.number().int().min(0),
+          stockQuantity: z.coerce.number().int().min(0),
         })
       )
       .min(1)

@@ -20,11 +20,15 @@ import {
   requestPasswordResetSchema,
   resetPasswordSchema,
   resendVerificationSchema,
+  sendPhoneOtpSchema,
+  verifyPhoneOtpSchema,
 } from "../schemas/auth.schema";
 import { mergeGuestCartIntoUserCart } from "../services/cartMerge.service";
 import { sendVerificationOtpEmail, sendPasswordResetEmail as sendPasswordResetEmailReal } from "../lib/email";
+import { sendPhoneOtpSms } from "../lib/sms";
 
 const ACCESS_TTL_SECONDS = 15 * 60;
+const PHONE_OTP_TTL_SECONDS = 10 * 60;
 
 export async function register(req: Request, res: Response) {
   const { email, password, phone, name } = registerSchema.parse(req.body);
@@ -70,6 +74,50 @@ export async function resendVerificationEmail(req: Request, res: Response) {
     success: true,
     data: { message: "If that email exists and isn't already verified, a new code has been sent" },
   });
+}
+
+/**
+ * POST /auth/phone/send-otp — requires the caller to be logged in (the OTP
+ * verifies THIS account's phone number, not an anonymous number), sends a
+ * 6-digit code via SMS valid for 10 minutes. The phone number isn't saved to
+ * the user record yet at this point — only on successful verification below
+ * — so entering a number you don't actually own just means you never get
+ * the code, nothing is committed.
+ */
+export async function sendPhoneOtp(req: Request, res: Response) {
+  const { phone } = sendPhoneOtpSchema.parse(req.body);
+  const userId = req.user!.id;
+
+  const otp = generateOtp();
+  await redis.set(`otp:phone:${userId}`, JSON.stringify({ phone, otp }), "EX", PHONE_OTP_TTL_SECONDS);
+  await sendPhoneOtpSms(phone, otp);
+
+  res.json({ success: true, data: { message: "Verification code sent" } });
+}
+
+/**
+ * POST /auth/phone/verify-otp — on success, saves `phone` to the user record
+ * AND sets phoneVerified: true in the same update, atomically. The stored
+ * Redis value also carries the phone number (not just the OTP) so a stale
+ * code from a previous, different phone number entry can't be replayed to
+ * verify a new one — both must match what was actually sent.
+ */
+export async function verifyPhoneOtp(req: Request, res: Response) {
+  const { phone, otp } = verifyPhoneOtpSchema.parse(req.body);
+  const userId = req.user!.id;
+
+  const stored = await redis.get(`otp:phone:${userId}`);
+  if (!stored) throw AppError.badRequest("Invalid or expired verification code");
+
+  const { phone: storedPhone, otp: storedOtp } = JSON.parse(stored);
+  if (storedPhone !== phone || storedOtp !== otp) {
+    throw AppError.badRequest("Invalid or expired verification code");
+  }
+
+  await prisma.user.update({ where: { id: userId }, data: { phone, phoneVerified: true } });
+  await redis.del(`otp:phone:${userId}`);
+
+  res.json({ success: true, data: { message: "Phone number verified" } });
 }
 
 export async function verifyEmail(req: Request, res: Response) {

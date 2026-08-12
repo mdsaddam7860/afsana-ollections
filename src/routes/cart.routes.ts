@@ -50,7 +50,7 @@ cartRouter.get("/cart", optionalAuth, async (req, res) => {
   res.json({ success: true, data: { cartId: cart.id, items } });
 });
 
-const addItemSchema = z.object({ variantId: z.string().uuid(), quantity: z.number().int().min(1).max(50) }).strict();
+const addItemSchema = z.object({ variantId: z.string().uuid(), quantity: z.coerce.number().int().min(1).max(50) }).strict();
 
 cartRouter.post("/cart/items", optionalAuth, async (req, res) => {
   const { variantId, quantity } = addItemSchema.parse(req.body);
@@ -75,7 +75,7 @@ cartRouter.post("/cart/items", optionalAuth, async (req, res) => {
   res.status(201).json({ success: true, data: item });
 });
 
-const updateItemSchema = z.object({ quantity: z.number().int().min(1).max(50) }).strict();
+const updateItemSchema = z.object({ quantity: z.coerce.number().int().min(1).max(50) }).strict();
 
 cartRouter.patch("/cart/items/:id", optionalAuth, async (req, res) => {
   const { quantity } = updateItemSchema.parse(req.body);

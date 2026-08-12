@@ -15,6 +15,7 @@ const createOrderSchema = z
     billingAddress: orderAddressSchema,
     discountCode: z.string().min(1).optional(),
     currency: z.string().length(3).optional(),
+    paymentMethod: z.enum(["CARD", "UPI", "COD"]).default("CARD"),
   })
   .strict();
 
@@ -145,18 +146,27 @@ orderRouter.patch("/admin/orders/:id/status", requireAuth, requireRole("ADMIN"),
   const order = await prisma.order.findUnique({ where: { id: req.params.id! }, include: { user: true } });
   if (!order) throw AppError.notFound("Order not found");
 
+  // For a COD order, cash is collected AT delivery — there's no separate
+  // online payment step, so marking it DELIVERED is also the moment it
+  // becomes "paid" as far as our records are concerned. CARD/UPI orders
+  // already have paidAt set earlier by the Stripe webhook, so this only
+  // ever fires for COD (the `paidAt: null` check avoids ever overwriting an
+  // already-recorded payment timestamp).
+  const paidAtField =
+    status === "DELIVERED" && order.paymentMethod === "COD" && !order.paidAt ? { paidAt: new Date() } : {};
+
   const timestampField =
     status === "SHIPPED" ? { shippedAt: new Date() } : status === "DELIVERED" ? { deliveredAt: new Date() } : {};
 
   await prisma.$transaction([
-    prisma.order.update({ where: { id: order.id }, data: { status, ...timestampField } }),
+    prisma.order.update({ where: { id: order.id }, data: { status, ...timestampField, ...paidAtField } }),
     prisma.auditLog.create({
       data: {
         tableName: "orders",
         recordId: order.id,
         action: "UPDATE",
         oldValues: { status: order.status },
-        newValues: { status },
+        newValues: { status, ...paidAtField },
         performedBy: req.user!.id,
       },
     }),
