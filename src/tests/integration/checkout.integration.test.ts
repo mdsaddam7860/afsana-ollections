@@ -150,6 +150,57 @@ describe("checkout flow (createOrder)", () => {
   });
 });
 
+describe("currency lock (INR only, no conversion possible)", () => {
+  it("Order.totalAmount equals subtotal + tax + shipping - discount exactly, no multiplier", async () => {
+    const { user } = await createUser();
+    const { variant } = await createCategoryProductVariant(10);
+    await addToCart(user.id, variant.id, 1);
+
+    const result = await createOrder({ userId: user.id, shippingAddress: testAddress, billingAddress: testAddress });
+
+    const order = await testDb.order.findUnique({ where: { id: result.orderId } });
+    expect(order?.currency).toBe("inr");
+
+    const expectedTotal = order!.subtotal + order!.taxAmount + order!.shippingAmount - order!.discountAmount;
+    expect(order?.totalAmount).toBe(expectedTotal);
+    expect(result.totalAmount).toBe(expectedTotal); // response matches the stored row exactly
+  });
+
+  it("the Stripe PaymentIntent is created with currency inr and amount equal to totalAmount, nothing else", async () => {
+    const { user } = await createUser();
+    const { variant } = await createCategoryProductVariant(10);
+    await addToCart(user.id, variant.id, 1);
+
+    const result = await createOrder({ userId: user.id, shippingAddress: testAddress, billingAddress: testAddress });
+
+    expect(stripeMock.paymentIntents.create).toHaveBeenCalledTimes(1);
+    const callArgs = stripeMock.paymentIntents.create.mock.calls[0][0];
+    expect(callArgs.currency).toBe("inr");
+    expect(callArgs.amount).toBe(result.totalAmount);
+  });
+
+  it("createOrder no longer accepts a currency argument at all — TypeScript would reject it, this confirms the runtime shape too", async () => {
+    const { user } = await createUser();
+    const { variant } = await createCategoryProductVariant(10);
+    await addToCart(user.id, variant.id, 1);
+
+    // Even if something upstream tried to smuggle a currency field through
+    // (e.g. a stale client, a proxy, anything), createOrder's destructuring
+    // no longer reads a `currency` key from its input at all — it always
+    // uses the hardcoded STORE_CURRENCY constant.
+    const result = await createOrder({
+      userId: user.id,
+      shippingAddress: testAddress,
+      billingAddress: testAddress,
+      // @ts-expect-error — intentionally passing a field that no longer exists on CreateOrderInput
+      currency: "usd",
+    });
+
+    const order = await testDb.order.findUnique({ where: { id: result.orderId } });
+    expect(order?.currency).toBe("inr"); // smuggled "usd" had no effect
+  });
+});
+
 describe("returns", () => {
   it("requesting a return does NOT refund or restock — it only marks returnStatus REQUESTED", async () => {
     const { user } = await createUser();

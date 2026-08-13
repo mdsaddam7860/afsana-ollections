@@ -72,7 +72,7 @@ describe("REST API: media upload", () => {
   it("rejects an asset uploaded outside the expected folder", async () => {
     const { accessToken } = await createUser({ role: "ADMIN" });
     const { product } = await createCategoryProductVariant(5);
-    cloudinaryMock.registerFakeAsset("some/other/folder/sneaky", { folder: "some/other/folder" });
+    cloudinaryMock.registerFakeAsset("some/other/folder/sneaky", { asset_folder: "some/other/folder" });
 
     const res = await request(app)
       .post("/api/admin/upload/confirm")

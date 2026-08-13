@@ -4,16 +4,22 @@ import { prisma } from "../lib/prisma";
 import { AppError } from "../lib/errors";
 
 const FOLDER = process.env.CLOUDINARY_UPLOAD_FOLDER || "hairco/products";
-const MAX_FILE_SIZE_MB = Number(process.env.CLOUDINARY_MAX_FILE_SIZE_MB || 5);
 const ALLOWED_FORMATS = ["jpg", "jpeg", "png", "webp"];
 
 /**
  * Generates a signed payload for a direct browser-to-Cloudinary upload.
  * The client never sees CLOUDINARY_API_SECRET — only the signature, which is
  * a one-way hash of the exact params below. Cloudinary rejects the upload if
- * the client alters any signed param (folder, format allow-list, byte limit),
- * so validation is enforced server-side even though the file itself never
+ * the client alters any signed param (folder, format allow-list), so
+ * validation is enforced server-side even though the file itself never
  * touches our server.
+ *
+ * NOTE: max_file_size is intentionally NOT included here — it isn't a valid
+ * signable parameter for Cloudinary's upload API (including it produced a
+ * signature that never matched what Cloudinary itself computed, since
+ * Cloudinary doesn't include it in its own signature calculation either).
+ * File-size limits should be enforced either client-side before upload, or
+ * via an upload preset / account-level setting in the Cloudinary dashboard.
  */
 export function createSignedUploadParams(input: { productId?: string; variantId?: string }) {
   const timestamp = Math.round(Date.now() / 1000);
@@ -22,7 +28,6 @@ export function createSignedUploadParams(input: { productId?: string; variantId?
     timestamp,
     folder: FOLDER,
     allowed_formats: ALLOWED_FORMATS.join(","),
-    // max_file_size: MAX_FILE_SIZE_MB * 1024 * 1024,
   };
 
   const signature = cloudinary.utils.api_sign_request(
@@ -61,10 +66,11 @@ export async function confirmUpload(input: {
   if (!asset) {
     throw AppError.badRequest("Upload not found — it may not have completed or the publicId is invalid");
   }
-
-  // Check both 'asset_folder' (modern Cloudinary) and 'folder' (legacy)
-  const actualFolder = asset.asset_folder || asset.folder;
-  if (!actualFolder?.startsWith(FOLDER)) {
+  // Cloudinary's Admin API resource response returns the folder as
+  // `asset_folder`, not `folder` — the latter doesn't exist on the response
+  // object, so this check was silently always failing (undefined?.startsWith
+  // throws/never matches) until corrected.
+  if (!asset.asset_folder?.startsWith(FOLDER)) {
     throw AppError.forbidden("Asset was not uploaded to the expected folder");
   }
 

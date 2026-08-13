@@ -14,10 +14,14 @@ const createOrderSchema = z
     shippingAddress: orderAddressSchema,
     billingAddress: orderAddressSchema,
     discountCode: z.string().min(1).optional(),
-    currency: z.string().length(3).optional(),
     paymentMethod: z.enum(["CARD", "UPI", "COD"]).default("CARD"),
   })
   .strict();
+// currency deliberately removed — this store is INR-only. createOrder()
+// no longer accepts a currency argument at all (locked to STORE_CURRENCY
+// internally); .strict() means a client still sending "currency" gets an
+// explicit 400 instead of the field being silently ignored, which is a
+// deliberate signal to stop sending it rather than a trap.
 
 orderRouter.post("/orders", requireAuth, async (req, res) => {
   const body = createOrderSchema.parse(req.body);

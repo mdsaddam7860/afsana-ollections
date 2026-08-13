@@ -13,19 +13,27 @@ import { calculateShippingCents } from "../lib/shipping";
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const TAX_RATE_PERCENT = Number(process.env.TAX_RATE_PERCENT || 8);
 
+// This store operates in INR only. Currency is deliberately NOT a
+// caller-supplied parameter anymore — it used to default to "usd" if the
+// `currency` field didn't arrive as expected, which is exactly the kind of
+// gap that lets a USD/INR mismatch sneak into a total that was computed
+// entirely in rupees. Locking it to a single hardcoded constant removes
+// that code path entirely: there is no longer any way for "usd" to reach
+// the Stripe PaymentIntent call, because there is no variable to default.
+const STORE_CURRENCY = "inr";
+
 export type CreateOrderInput = {
   userId: string;
   shippingAddress: OrderAddressInput;
   billingAddress: OrderAddressInput;
   discountCode?: string;
-  currency?: string;
   paymentMethod?: "CARD" | "UPI" | "COD";
 };
 
 export type CreateOrderResult = {
   orderId: string;
   clientSecret: string | null;
-  totalAmount: number; // cents
+  totalAmount: number; // paise (smallest unit of INR) — see STORE_CURRENCY above
   paymentMethod: "CARD" | "UPI" | "COD";
 };
 
@@ -46,6 +54,15 @@ export type CreateOrderResult = {
  * now-durable order id as idempotency key — Stripe calls should never live inside
  * a DB transaction since they are slow, external, and not rollback-able.
  *
+ * Currency: always STORE_CURRENCY ("inr"). totalAmount is computed purely as
+ * subtotal + tax + shipping - discount, in paise, with NO multiplier, NO FX
+ * lookup, and no conversion of any kind — the exact integer stored on the
+ * order is the exact integer sent to Stripe as `amount`. If you ever see
+ * Order.totalAmount and the Stripe charge disagree, or either doesn't equal
+ * subtotal+taxAmount+shippingAmount-discountAmount exactly, something
+ * OUTSIDE this function is touching the value — this function has no
+ * currency-conversion code path left to cause it.
+ *
  * paymentMethod:
  *  - CARD: standard Stripe card payment.
  *  - UPI: also goes through Stripe — Stripe's automatic_payment_methods
@@ -53,6 +70,8 @@ export type CreateOrderResult = {
  *    configured Stripe accounts. This is the SAME code path as CARD; the
  *    distinct enum value exists for record-keeping (which method the
  *    customer picked), not because the server does anything different.
+ *    UPI will not appear as an option if currency isn't genuinely "inr" —
+ *    locking STORE_CURRENCY above fixes that as a side effect.
  *  - COD: no Stripe call at all. Order goes straight to PROCESSING inside
  *    the transaction (there's no online payment to wait for — "PENDING"
  *    would be misleading since nothing is pending). paidAt stays null until
@@ -60,7 +79,8 @@ export type CreateOrderResult = {
  *    collected — see the status-update route in order.routes.ts.
  */
 export async function createOrder(input: CreateOrderInput): Promise<CreateOrderResult> {
-  const { userId, shippingAddress, billingAddress, discountCode, currency = "usd", paymentMethod = "CARD" } = input;
+  const { userId, shippingAddress, billingAddress, discountCode, paymentMethod = "CARD" } = input;
+  const currency = STORE_CURRENCY;
 
   // Server-side enforcement of email verification, checked before anything
   // else (stock reservation, cart lookup). The frontend already blocks

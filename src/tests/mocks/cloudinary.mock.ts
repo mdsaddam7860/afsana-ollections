@@ -28,7 +28,10 @@ class FakeCloudinary {
   registerFakeAsset(publicId: string, overrides: Partial<Record<string, any>> = {}) {
     this.assets.set(publicId, {
       public_id: publicId,
-      folder: overrides.folder ?? "hairco/products",
+      // Real Cloudinary Admin API returns this as `asset_folder`, not
+      // `folder` — matching that exactly here so the mock reflects reality
+      // (this field-name mismatch was the actual bug in media.service.ts).
+      asset_folder: overrides.asset_folder ?? "hairco/products",
       secure_url: overrides.secure_url ?? `https://res.cloudinary.com/test/image/upload/${publicId}.jpg`,
       format: overrides.format ?? "jpg",
       bytes: overrides.bytes ?? 12345,
