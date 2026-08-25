@@ -26,8 +26,17 @@ const RATE_TABLE: Record<string, ShippingRate> = {
   // Add more countries as the business expands; falls back to DEFAULT_RATE otherwise.
 };
 
+// Set FREE_SHIPPING=true in .env to waive delivery charges storewide,
+// regardless of country or order size, without touching the rate table
+// above — flip it back to remove/unset to restore normal rates instantly.
+// Read inside the function (not cached at module load) so it reflects the
+// current env at call time — matters for tests and for any environment
+// where the var might be set after the module first loads.
+
 /** Returns the shipping cost in cents for a given ISO 3166-1 alpha-2 country code and subtotal (cents). */
 export function calculateShippingCents(countryCode: string, subtotalCents: number): number {
+  if (process.env.FREE_SHIPPING === "true") return 0;
+
   const rate = RATE_TABLE[countryCode.toUpperCase()] ?? DEFAULT_RATE;
   if (rate.freeAboveCents !== null && subtotalCents >= rate.freeAboveCents) {
     return 0;

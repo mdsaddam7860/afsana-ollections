@@ -1,5 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { calculateShippingCents } from "../lib/shipping";
+
+afterEach(() => {
+  delete process.env.FREE_SHIPPING;
+});
 
 describe("calculateShippingCents", () => {
   it("charges the India flat rate below the India free-shipping threshold", () => {
@@ -23,5 +27,20 @@ describe("calculateShippingCents", () => {
   it("applies the US rate correctly", () => {
     expect(calculateShippingCents("US", 100)).toBe(599);
     expect(calculateShippingCents("US", 5000)).toBe(0);
+  });
+
+  it("FREE_SHIPPING=true waives delivery charges regardless of country or order size", () => {
+    process.env.FREE_SHIPPING = "true";
+    expect(calculateShippingCents("IN", 100)).toBe(0); // would normally be 6900
+    expect(calculateShippingCents("US", 100)).toBe(0); // would normally be 599
+    expect(calculateShippingCents("ZZ", 100)).toBe(0); // unlisted country too
+  });
+
+  it("any value other than the exact string 'true' leaves normal rates in effect", () => {
+    process.env.FREE_SHIPPING = "false";
+    expect(calculateShippingCents("IN", 100)).toBe(6900);
+
+    process.env.FREE_SHIPPING = "1"; // not the literal string "true" — doesn't count
+    expect(calculateShippingCents("IN", 100)).toBe(6900);
   });
 });
